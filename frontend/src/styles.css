@@ -33,3 +33,17 @@ form button:disabled { opacity:.6; cursor:default; }
 .ilerleme span { position:absolute; inset:0; text-align:center; font-size:12px; line-height:18px; font-weight:600; color:#222; }
 .rozet { display:inline-block; min-width:24px; text-align:center; padding:2px 7px; border-radius:10px; font-size:12px; font-weight:700; color:#fff; background:#7a8599; }
 .rozet.o5 { background:#c0392b; } .rozet.o4 { background:#e67e22; } .rozet.o3 { background:#d4a017; } .rozet.o2 { background:#5c9e7a; } .rozet.o1 { background:#7a8599; }
+
+/* yeni ekranlar */
+.kucuk { font-size:12px; line-height:1.5; }
+tr.tiklanir { cursor:pointer; }
+tr.tiklanir:hover td { background:#eef6f8; }
+.sorgu { background:#fff; border:1px solid var(--cizgi); border-radius:8px; padding:12px 16px; margin:16px 0; }
+.sorgu h3 { margin:0 0 6px; font-size:16px; color:var(--lacivert); }
+.sorgu p { margin:0 0 8px; font-size:14px; color:#444; }
+.sorgu details { margin-bottom:10px; }
+.sorgu summary { cursor:pointer; color:var(--turkuaz); font-size:13px; }
+.sorgu pre { background:#1f2a4a; color:#e8eefc; padding:10px; border-radius:6px; overflow-x:auto; font-size:12px; }
+.dugme { margin-top:12px; background:var(--turkuaz); color:#fff; border:0; padding:9px 18px; border-radius:6px; font-size:14px; cursor:pointer; }
+.dugme:disabled { opacity:.6; cursor:default; }
+.rozet.musait { background:#2e8b57; }

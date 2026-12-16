@@ -12,16 +12,20 @@ import pyodbc
 from flask import Flask, jsonify, request, send_from_directory
 
 # ---------------------------------------------------------------
-# BAĞLANTI AYARLARI - gerekirse burayı değiştirin
+# BAĞLANTI AYARLARI
+# Ortam değişkeniyle (ör. set VTYS_SERVER=.\SQLEXPRESS) ya da doğrudan
+# buradaki varsayılan değerler değiştirilerek ayarlanır. Şifreyi koda yazıp
+# GitHub'a göndermemek için ortam değişkeni kullanılması önerilir.
 # ---------------------------------------------------------------
-SERVER = "localhost"
-DATABASE = "AfetKaynak"
-USE_WINDOWS_AUTH = True          # False ise aşağıdaki kullanıcı adı/şifre kullanılır
-SQL_USER = "sa"
-SQL_PASSWORD = "sifreniz"
+SERVER = os.getenv("VTYS_SERVER", "localhost")
+DATABASE = os.getenv("VTYS_DATABASE", "AfetKaynakYonetimi")
+SQL_USER = os.getenv("VTYS_USER", "")          # boşsa Windows kimlik doğrulaması kullanılır
+SQL_PASSWORD = os.getenv("VTYS_PASSWORD", "")
+USE_WINDOWS_AUTH = not SQL_USER
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(BASE, "frontend", "dist")
+SORGU_DOSYASI = os.path.join(BASE, "sql", "03_ileri_sorgular.sql")
 
 
 def _driver():
@@ -65,15 +69,21 @@ def query(sql, params=()):
 
 
 def execute(sql, params=()):
-    """EXEC sp_... çalıştırır ve işlemi onaylar."""
+    """EXEC usp_... çalıştırır, işlemi onaylar ve yordamın döndürdüğü ilk satırı verir."""
     with get_conn() as c:
         cur = c.cursor()
         cur.execute(sql, params)
-        try:
-            cur.fetchall()           # sp_* yeni_id döndürür; okunmazsa işlem tamamlanmaz
-        except pyodbc.Error:
+        sonuc = None
+        # usp_* sonuç satırı (yeni_id vb.) döndürür; tüm sonuçlar okunmadan commit edilirse
+        # yordam tamamlanmaz. Okuma sırasında gelen SQL hataları yutulmaz, çağırana iletilir.
+        if cur.description:
+            cols = [d[0] for d in cur.description]
+            satir = cur.fetchone()
+            sonuc = {k: _duz(v) for k, v in zip(cols, satir)} if satir else None
+        while cur.nextset():
             pass
         c.commit()
+        return sonuc
 
 
 def hata_metni(e):
@@ -83,13 +93,14 @@ def hata_metni(e):
 
 
 app = Flask(__name__, static_folder=None)
+app.json.sort_keys = False      # sütunlar SQL'deki sırayla gönderilsin (rapor sorguları tablosu için)
 
 
 def islem(fonksiyon, mesaj):
     """POST işlemlerini sarar: başarıda {ok}, hatada 400 + {hata} döndürür."""
     try:
-        fonksiyon()
-        return jsonify(ok=True, mesaj=mesaj)
+        sonuc = fonksiyon()
+        return jsonify(ok=True, mesaj=mesaj(sonuc) if callable(mesaj) else mesaj, sonuc=sonuc)
     except pyodbc.Error as e:
         return jsonify(hata=hata_metni(e)), 400
     except (ValueError, KeyError, TypeError):
@@ -99,23 +110,33 @@ def islem(fonksiyon, mesaj):
 # ---------------------------- API ----------------------------
 @app.get("/api/ozet")
 def api_ozet():
-    sayim = lambda sql: query(sql)[0]["n"]
+    # Dört sayım tek sorguda (tek bağlantı, tek gidiş-dönüş) alınır.
+    ozet = query("""SELECT (SELECT COUNT(*) FROM Bolge)                      AS bolge,
+                           (SELECT COUNT(*) FROM vw_EksikKaynak WHERE eksik > 0) AS ihtiyac,
+                           (SELECT COUNT(*) FROM vw_BagisKalan WHERE kalan > 0)  AS bagis,
+                           (SELECT COUNT(*) FROM Gonullu WHERE musait_mi = 1)  AS gonullu""")[0]
     return jsonify(
-        ozet={
-            "bolge": sayim("SELECT COUNT(*) AS n FROM Bolge"),
-            "ihtiyac": sayim("SELECT COUNT(*) AS n FROM Ihtiyac"),
-            "bagis": sayim("SELECT COUNT(*) AS n FROM Bagis"),
-            "gonullu": sayim("SELECT COUNT(*) AS n FROM Gonullu WHERE musait_mi = 1"),
-        },
-        acil=query("SELECT TOP 5 * FROM vw_EksikKaynak WHERE eksik > 0 ORDER BY oncelik DESC, eksik DESC"),
+        ozet=ozet,
+        acil=query("""SELECT TOP 5 * FROM vw_EksikKaynak WHERE eksik > 0
+                       ORDER BY oncelik * onem_duzeyi DESC, eksik DESC"""),
     )
 
 
 @app.get("/api/bolgeler")
 def api_bolgeler():
-    return jsonify(query("""SELECT b.bolge_id, a.afet_adi, b.il, b.ilce, b.etkilenen_nufus, b.onem_duzeyi
-                              FROM Bolge b JOIN Afet a ON a.afet_id = b.afet_id
-                             ORDER BY b.onem_duzeyi DESC, b.bolge_id"""))
+    return jsonify(query("SELECT * FROM vw_BolgeOzet ORDER BY onem_duzeyi DESC, bolge_id"))
+
+
+@app.get("/api/gonulluler")
+def api_gonulluler():
+    gonulluler = query("""SELECT gonullu_id, ad_soyad, telefon, uzmanlik, musait_mi
+                            FROM Gonullu ORDER BY musait_mi DESC, ad_soyad""")
+    gorevler = query("""SELECT g.gonullu_id, b.il, b.ilce, g.gorev, g.baslangic_tarihi, g.bitis_tarihi
+                          FROM Gorevlendirme g JOIN Bolge b ON b.bolge_id = g.bolge_id
+                         ORDER BY g.baslangic_tarihi""")
+    for k in gonulluler:
+        k["gorevler"] = [g for g in gorevler if g["gonullu_id"] == k["gonullu_id"]]
+    return jsonify(gonulluler)
 
 
 @app.get("/api/rapor")
@@ -151,30 +172,74 @@ def api_dagitim_secenekler():
     )
 
 
+@app.get("/api/eslestir/<int:bagis_id>")
+def api_eslestir(bagis_id):
+    """usp_BagisEslestir: seçilen bağış için skorlu dağıtım önerisi (veriyi değiştirmez)."""
+    try:
+        return jsonify(query("EXEC usp_BagisEslestir ?", (bagis_id,)))
+    except pyodbc.Error as e:
+        return jsonify(hata=hata_metni(e)), 400
+
+
+def _sorgulari_oku():
+    """sql/03_ileri_sorgular.sql dosyasındaki '-- #SORGU n | başlık' bloklarını ayırır."""
+    with open(SORGU_DOSYASI, encoding="utf-8-sig") as f:
+        metin = f.read()
+    sorgular = []
+    for m in re.finditer(r"^-- #SORGU (\d+) \| ([^\n]+)\n(.*?)^GO\s*$", metin, re.M | re.S):
+        satirlar = m.group(3).splitlines()
+        amac = " ".join(l.split(":", 1)[1].strip() for l in satirlar if l.startswith("-- Amaç:"))
+        sql = "\n".join(l for l in satirlar if not l.startswith("--")).strip()
+        sorgular.append({"no": int(m.group(1)), "baslik": m.group(2).strip(), "amac": amac, "sql": sql})
+    return sorgular
+
+
+@app.get("/api/sorgular")
+def api_sorgular():
+    """Final raporundaki 5 ileri sorguyu dosyadan okur, çalıştırır ve sonuçlarıyla döndürür."""
+    sonuc = []
+    for s in _sorgulari_oku():
+        try:
+            s["satirlar"] = query(s["sql"])
+        except pyodbc.Error as e:
+            s["satirlar"], s["hata"] = [], hata_metni(e)
+        sonuc.append(s)
+    return jsonify(sonuc)
+
+
 @app.post("/api/ihtiyac")
 def api_ihtiyac():
     d = request.get_json(force=True, silent=True) or {}
-    return islem(lambda: execute("EXEC sp_IhtiyacEkle ?, ?, ?, ?",
+    return islem(lambda: execute("EXEC usp_IhtiyacEkle ?, ?, ?, ?",
                                  (int(d["bolge_id"]), int(d["kaynak_turu_id"]),
                                   int(d["gereken_miktar"]), int(d["oncelik"]))),
-                 "İhtiyaç kaydedildi.")
+                 lambda r: f"İhtiyaç kaydedildi (no: {r['yeni_id']})." if r else "İhtiyaç kaydedildi.")
 
 
 @app.post("/api/bagis")
 def api_bagis():
     d = request.get_json(force=True, silent=True) or {}
-    return islem(lambda: execute("EXEC sp_BagisEkle ?, ?, ?",
+    return islem(lambda: execute("EXEC usp_BagisEkle ?, ?, ?",
                                  (int(d["bagisci_id"]), int(d["kaynak_turu_id"]), int(d["miktar"]))),
-                 "Bağış kaydedildi.")
+                 lambda r: f"Bağış kaydedildi (no: {r['yeni_id']})." if r else "Bağış kaydedildi.")
 
 
 @app.post("/api/dagitim")
 def api_dagitim():
     d = request.get_json(force=True, silent=True) or {}
     # Kural ihlalleri (tür uyuşmazlığı, fazla miktar) veri tabanındaki trigger'dan gelir.
-    return islem(lambda: execute("EXEC sp_DagitimEkle ?, ?, ?",
+    return islem(lambda: execute("EXEC usp_DagitimEkle ?, ?, ?",
                                  (int(d["bagis_id"]), int(d["ihtiyac_id"]), int(d["miktar"]))),
                  "Dağıtım kaydedildi.")
+
+
+@app.post("/api/otomatik-dagitim")
+def api_otomatik_dagitim():
+    """usp_OtomatikDagit: önerilen planın tamamını tek transaction içinde uygular."""
+    d = request.get_json(force=True, silent=True) or {}
+    return islem(lambda: execute("EXEC usp_OtomatikDagit ?", (int(d["bagis_id"]),)),
+                 lambda r: f"{r['eklenen_dagitim']} dağıtım kaydı tek transaction ile eklendi."
+                 if r else "Otomatik dağıtım tamamlandı.")
 
 
 # ------------------------ React arayüzü ------------------------
@@ -191,4 +256,5 @@ def statik(dosya):
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    # Hata ayıklama modu yalnızca VTYS_DEBUG=1 verildiğinde açılır (güvenlik).
+    app.run(debug=os.getenv("VTYS_DEBUG") == "1")
