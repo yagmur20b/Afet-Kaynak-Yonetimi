@@ -1,8 +1,5 @@
 ﻿-- BLM3001 Ara Rapor 2 (Ödev 3) - DDL ve DML sorguları (SQL Server / T-SQL)
 -- Proje 7: Deprem / Afet Sonrası Kaynak Yönetim Sistemi
--- KULLANIM: Tek bir sorgu penceresi açın ve blokları SIRAYLA seçip F5 ile çalıştırın.
--- Her blok = raporda bir sorgu. Bloğu çalıştırdıktan sonra ekran görüntüsünü alın.
--- Sıfırlamak için (yalnızca baştan başlamak istiyorsanız): USE master; DROP DATABASE AfetKaynakYonetimi;
 
 -- ===== SORGU 1.1 - Veri tabanının oluşturulması =====
 CREATE DATABASE AfetKaynakYonetimi COLLATE Turkish_CI_AS;
