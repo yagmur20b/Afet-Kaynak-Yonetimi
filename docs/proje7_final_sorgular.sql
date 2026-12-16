@@ -1,6 +1,4 @@
 ﻿-- BLM3001 Proje 7 - Final raporu sorguları (SQL Server / T-SQL)
--- Önce proje7_veritabani_mssql.sql ve sql/02_view_trigger_procedure.sql çalıştırılmış olmalıdır.
--- Her bloğu (başlıktan bir sonraki başlığa kadar) fareyle seçip F5 ile çalıştırın ve sonuç ekranının görüntüsünü alın.
 
 USE AfetKaynak;
 GO
